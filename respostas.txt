@@ -2,262 +2,105 @@ Atividade Prática - Programação com Threads em C (pthreads)
 Computação de Alto Desempenho - UNISINOS
 
 Máquina usada nas medições:
-  Processador: AMD EPYC 9V74 80-Core Processor (ambiente de contêiner / GitHub Codespaces)
-  Núcleos relatados por `nproc`: 2
-  Observação importante: checando /proc/cpuinfo, os dois "processadores" (cpu0 e
-  cpu1) têm o mesmo "core id" (0) e o mesmo "physical id" (0). Ou seja, não são
-  dois núcleos físicos: são as duas threads de hardware (SMT/hyperthreading) de
-  UM ÚNICO núcleo físico, alocadas a este contêiner. Isso é decisivo para
-  interpretar os resultados de Q4 e Q5 abaixo.
+  Processador: AMD EPYC 9V74 (ambiente de contêiner / GitHub Codespaces)
+  Núcleos (nproc): 2 -- porém /proc/cpuinfo mostra que os 2 processadores
+  lógicos têm o mesmo core id (0): são 2 threads de hardware (SMT) de
+  UM ÚNICO núcleo físico, não 2 núcleos reais. Isso é relevante para Q4/Q5.
 
 
 ================================================================
 Parte 0 - Aquecimento (ex0_hello.c)
 ================================================================
 
-Q1. Execute o programa várias vezes. A ordem das mensagens "Olá da thread..."
-muda? Por quê?
+Q1. A ordem muda a cada execução (testado 3x, sempre diferente). O SO
+escalona as threads e decide a ordem de execução em tempo real; nada no
+código força uma ordem específica entre threads independentes.
 
-Sim, a ordem muda a cada execução (testamos 3 vezes e nenhuma saiu na ordem
-0,1,2,3). Isso acontece porque pthread_create apenas solicita ao sistema
-operacional a criação da thread; ele não garante quando cada uma vai
-efetivamente começar a rodar. O escalonador do SO decide, em tempo de
-execução, em que ordem e em qual núcleo/hardware-thread cada thread roda,
-e isso depende de fatores fora do nosso controle (carga da máquina, cache,
-outros processos, etc). Como as 4 threads são independentes entre si, não há
-nada no programa que force uma ordem específica de execução.
+Q2. Testado em cópia do arquivo. Sem o join, o main termina e derruba o
+processo (e as threads ainda rodando) antes delas todas imprimirem. Em uma
+execução só 3 das 4 mensagens "Olá da thread..." apareceram, em outra
+apenas 2, e as linhas "main: thread X terminou..." somem (esse trecho
+estava dentro do laço removido). Saída incompleta e imprevisível.
 
-Q2. Comente o laço de pthread_join e execute novamente. O que pode acontecer
-com a saída? (Desfaça a mudança depois.)
-
-Testamos isso em uma cópia do arquivo. Sem o laço de pthread_join, o main
-não espera mais as threads terminarem: ele chega ao fim da função main()
-e o processo inteiro é encerrado, derrubando qualquer thread que ainda
-estivesse rodando. Na prática, observamos saídas incompletas e diferentes
-a cada execução -- em uma rodada só 3 das 4 mensagens "Olá da thread..."
-apareceram, em outra apenas 2 -- e as linhas "main: thread X terminou..."
-não aparecem mais (esse trecho de código está dentro do próprio laço de
-join que foi removido). O programa termina "rápido demais", sem esperar o
-trabalho paralelo, e o resultado é imprevisível: normalmente algumas
-threads não chegam a imprimir sua mensagem. O join cumpre justamente esse
-papel de sincronização: sem ele, não há garantia nenhuma sobre o que foi
-concluído antes do processo acabar.
-
-Q3. Por que os argumentos de cada thread ficam em posições diferentes do
-vetor args, em vez de uma única variável reutilizada no laço?
-
-Porque pthread_create não copia o argumento: ela guarda apenas o ponteiro
-(&args[i]) e a thread só vai efetivamente ler esse endereço quando for
-escalonada para rodar, o que pode acontecer bem depois do laço de criação
-ter avançado várias iterações. Se todas as threads recebessem o endereço de
-uma única variável reutilizada (ou &i do laço), quando a thread finalmente
-lesse o valor, ele já poderia ter sido sobrescrito pelas iterações
-seguintes -- todas as threads acabariam enxergando o último valor escrito
-(ou um valor "no meio do caminho"), e não o valor que era seu por direito.
-Usando um vetor args[T] com uma struct exclusiva por thread, cada endereço
-&args[i] passado para pthread_create é único e nunca é reescrito por outra
-iteração, então cada thread sempre lê o valor correto que lhe foi
-destinado.
+Q3. pthread_create guarda só o ponteiro, não copia o valor. Se todas as
+threads recebessem o endereço de uma única variável (ou &i do laço), ao
+lerem o valor (o que pode acontecer bem depois, quando já escalonadas)
+veriam o último valor escrito, não o que era seu. Por isso cada thread
+precisa de sua própria posição em args[T].
 
 
 ================================================================
 Parte 1 - Paralelização e speedup (ex1_paralelo.c)
 ================================================================
 
-Corretude verificada:
-  N = 5.000.000  -> 348.513 primos encontrados (bate com o esperado)
-  N = 20.000.000 -> 1.270.607 primos encontrados (bate com o esperado)
-Resultado correto e idêntico com 1, 2 e 4 threads.
+Corretude: N=5.000.000 -> 348.513 primos; N=20.000.000 -> 1.270.607 primos
+(bate com o esperado, igual para 1/2/4 threads).
 
-Tabela de speedup (N = 20.000.000, média de 3 execuções por configuração):
+Tabela de speedup (N = 20.000.000, média de 3 execuções):
 
 Threads   Tempo (s)   Speedup = T1 / Tn
 1         6,085       1,00
 2         6,222       0,98
 4         6,094       1,00
 
-Q4. O speedup com 2 e 4 threads ficou próximo do ideal (2x, 4x)? Se ficou
-abaixo, proponha uma explicação. Dica: todas as threads recebem a mesma
-quantidade de números, mas testar a primalidade de números grandes custa
-mais caro que de números pequenos. Como você poderia balancear melhor a
-carga?
+Q4. Speedup ficou bem abaixo do ideal (~1,0x em vez de 2x/4x), por dois
+motivos: (1) desbalanceamento de carga -- blocos contíguos de tamanho
+igual, mas eh_primo(n) é O(sqrt(n)), então o bloco final (números maiores)
+custa muito mais que o primeiro, e a thread mais lenta domina o tempo
+total; poderia ser corrigido com distribuição cíclica (thread i processa
+i, i+T, i+2T, ...) para espalhar números caros e baratos igualmente; (2)
+esta máquina só tem 1 núcleo físico (2 threads SMT), limitando qualquer
+paralelismo real em carga intensa de CPU.
 
-Não, ficou muito abaixo do ideal -- praticamente sem speedup nenhum (perto
-de 1,0x tanto com 2 quanto com 4 threads). Há dois fatores em jogo:
-
-1) Desbalanceamento de carga (o fator que a dica pede): o particionamento é
-em blocos contíguos de tamanho igual, mas eh_primo(n) é O(sqrt(n)), então
-testar os números do último bloco (próximos de N) custa muito mais caro do
-que testar os números do primeiro bloco (próximos de 2). Com blocos de
-tamanho igual, a thread do último bloco processa muito mais trabalho
-computacional que a do primeiro, então o tempo total fica limitado pela
-thread mais lenta (a última), enquanto as outras terminam e ficam ociosas
-esperando o join -- exatamente o que a Seção 4 do material de apoio
-descreve. Uma correção seria usar distribuição cíclica (a thread i processa
-os números i, i+T, i+2T, ...) em vez de blocos contíguos, já que isso
-espalha os números grandes (caros) e pequenos (baratos) igualmente entre
-todas as threads; outra alternativa é uma fila de tarefas menores
-consumida dinamicamente por quem terminar primeiro.
-
-2) Fator específico desta máquina: como registrado no topo deste arquivo,
-os "2 núcleos" deste ambiente são, na verdade, duas threads de hardware
-(SMT) do MESMO núcleo físico. Isso por si só já limita bastante o ganho
-possível de paralelismo real em uma carga de CPU intensa como o teste de
-primalidade, porque as duas "threads" de hardware disputam as mesmas
-unidades de execução aritmética do núcleo. É por isso que mesmo com 2
-threads (que já sofrem desbalanceamento, mas ainda deveriam ganhar algo)
-não observamos speedup: os dois fatores (desbalanceamento + falta de
-paralelismo físico real) se somam.
-
-Q5. Descubra quantos núcleos sua máquina tem (nproc no Linux) e compare com
-os speedups medidos. O que você esperaria que acontecesse com o speedup se
-criássemos mais threads do que núcleos? Por quê?
-
-`nproc` reporta 2, mas ao inspecionar /proc/cpuinfo constatamos que os dois
-"processadores" lógicos compartilham o mesmo core id -- ou seja, esta
-máquina/contêiner tem apenas 1 núcleo físico exposto a nós (com 2 threads
-de hardware SMT). Isso explica por que o speedup medido ficou em torno de
-1,0x mesmo com 2 e 4 threads: não existem 2 núcleos físicos independentes
-disponíveis para executar código em paralelo de verdade -- e com 4 threads,
-que já é o dobro do que a própria SMT oferece, o sistema operacional passa
-a revezar as 4 threads entre as 2 threads de hardware, pagando custo de
-troca de contexto sem nenhum ganho de paralelismo adicional.
-
-De forma geral (em uma máquina com N núcleos físicos "de verdade"),
-criar mais threads do que núcleos não acelera um programa limitado por
-CPU: além das N threads que já ocupam todos os núcleos, as threads
-extras não têm onde rodar simultaneamente, então o SO precisa revezá-las
-no tempo (troca de contexto), o que só adiciona overhead sem
-paralelismo adicional. O speedup tende a estagnar (ou até cair
-levemente, por causa do overhead de troca de contexto e maior disputa
-por cache) a partir do ponto em que o número de threads ultrapassa o
-número de núcleos disponíveis.
+Q5. nproc = 2, mas são 2 threads SMT do mesmo núcleo físico (não 2 núcleos
+reais) -- por isso o speedup ficou perto de 1,0x. Em geral, criar mais
+threads do que núcleos não acelera um programa limitado por CPU: as
+threads extras não têm onde rodar ao mesmo tempo, o SO passa a revezá-las
+(troca de contexto), e o speedup estagna ou cai levemente.
 
 
 ================================================================
 Parte 2 - Condição de corrida e mutex (ex2_corrida.c)
 ================================================================
 
-Resultados medidos com T = 4 threads (5.000.000 depósitos cada,
-esperado = 20.000.000):
+Resultados com T = 4 threads (esperado = 20.000.000):
 
-Versão                                    Resultado         Tempo (s)
-(a) sem proteção (saldo++ direto)         ERRADO, varia     ~0,015
-    execução 1: 10.085.031 (errado)
-    execução 2:  7.646.572 (errado)
-    execução 3:  8.755.417 (errado)
-(b) mutex lock/unlock a cada iteração     correto (20M)      ~0,59 (média)
-(c) acumulador local + 1 lock no final    correto (20M)      ~0,00
+Versão                                  Resultado        Tempo (s)
+(a) sem proteção (saldo++ direto)       ERRADO, varia    ~0,015
+(b) mutex lock/unlock a cada iteração   correto          ~0,59 (média)
+(c) acumulador local + 1 lock no final  correto          ~0,00
 
-(a) Compile e execute o programa como está, várias vezes, com 4 threads. O
-saldo final está correto? Ele é o mesmo em todas as execuções? Explique, em
-termos das instruções que o processador executa para fazer saldo++, por que
-os depósitos se perdem.
+(a) O saldo nunca bate com o esperado e muda a cada execução (obtivemos
+10.085.031, 7.646.572, 8.755.417). saldo++ vira 3 passos no processador
+(ler, somar 1, escrever); com 4 threads intercalando esses passos sobre a
+MESMA variável, duas threads podem ler o mesmo valor antes de qualquer
+uma escrever de volta, e um incremento é perdido. Como a intercalação
+muda a cada execução, o resultado final também muda.
 
-Não, o saldo final NUNCA bate com o esperado (20.000.000) e é diferente a
-cada execução (obtivemos 10.085.031, 7.646.572 e 8.755.417 em três
-rodadas). Isso é uma condição de corrida clássica: saldo++ parece uma
-única operação em C, mas o processador a executa em três passos
-separados -- (1) carregar o valor atual de saldo da memória para um
-registrador, (2) somar 1 ao registrador, (3) escrever o registrador de
-volta na memória. Como quatro threads executam esse laço concorrentemente
-sobre a MESMA variável global, os três passos de threads diferentes podem
-se intercalar: por exemplo, duas threads podem carregar o mesmo valor de
-saldo antes que qualquer uma tenha escrito de volta o incremento, e as
-duas escrevem "valor+1", quando deveria ter havido dois incrementos
-(valor+2). Cada vez que isso acontece, um depósito é "perdido" -- e como a
-ordem exata de intercalação entre as threads muda a cada execução
-(depende do escalonador do SO), o número final de depósitos perdidos (e
-portanto o saldo final) também muda a cada execução.
+(b) Com mutex em cada saldo++, o resultado ficou sempre correto
+(20.000.000), mas o tempo subiu de ~0,015s para ~0,59s (~40x mais lento):
+agora há 20 milhões de lock/unlock, cada um com custo real. A versão (a)
+só era "rápida" porque fazia o trabalho errado.
 
-(b) Corrija o programa protegendo a seção crítica com um pthread_mutex_t.
-Confirme que o saldo ficou correto e anote o tempo de execução. Compare com
-o tempo da versão (a): o que aconteceu e por quê?
+(c) Com acumulador local e um único lock por thread ao final, o resultado
+continua correto e o tempo caiu para ~0,000s -- só 4 lock/unlock no total
+em vez de 20 milhões. (Observação: via objdump, o gcc -O2 chegou a
+eliminar o laço de incremento local e trocá-lo por uma soma direta, pois
+`local` não é volatile e não tem efeito colateral -- diferente de `saldo`,
+que É volatile de propósito para preservar a condição de corrida.)
 
-Com pthread_mutex_lock/unlock envolvendo o saldo++ a cada iteração, o saldo
-final ficou correto (20.000.000) em todas as execuções -- o mutex garante
-que os três passos de saldo++ de uma thread terminem antes que qualquer
-outra thread possa começar seu próprio saldo++, eliminando a possibilidade
-de intercalação. Em compensação, o tempo de execução saltou de ~0,015 s
-(versão errada) para ~0,59 s: quase 40x mais lento. Isso acontece porque
-agora o programa faz 20 milhões de operações lock/unlock (uma por
-depósito), e cada uma delas tem um custo real (mesmo sem disputa, envolve
-uma instrução atômica; com disputa entre 4 threads, envolve threads
-bloqueando/desbloqueando umas às outras o tempo todo). Ou seja, a versão
-(a) era "rápida" só porque estava fazendo o trabalho errado -- ela nunca
-serializava nada. A versão (b) é correta, mas paga o preço de disputar a
-mesma trava 20 milhões de vezes.
+Q6. Regra prática: quanto menor e mais frequente a operação sobre o dado
+compartilhado, maior a fração do tempo gasta em overhead de lock/unlock --
+então vale acumular localmente e sincronizar uma única vez no final.
+Nos números medidos, travar a cada saldo++ (operação trivial) custou
+~40x mais que sem proteção nenhuma, só de overhead de mutex. Só vale
+travar a cada operação individual quando a seção crítica já faz trabalho
+substancial (o lock vira fração pequena do custo) ou quando as threads
+precisam ver o valor atualizado em tempo real.
 
-(c) A versão (b) é correta, mas o mutex é disputado milhões de vezes.
-Reescreva a função da thread usando um acumulador local, travando o mutex
-uma única vez ao final para somar o parcial ao saldo global. Confirme que o
-resultado continua correto e compare os tempos das três versões.
-
-Com um acumulador `local` (variável privada da thread, não compartilhada)
-recebendo os incrementos dentro do laço, e um único
-lock/soma/unlock por thread ao final, o resultado continua correto
-(20.000.000) e o tempo caiu para praticamente 0,000 s -- ainda mais rápido
-que a versão (b), como esperado, já que agora só há 4 lock/unlock no total
-(um por thread) em vez de 20 milhões.
-
-Observação técnica interessante: ao inspecionar o assembly gerado
-(objdump -d), constatamos que o compilador (gcc -O2) eliminou
-completamente o laço "for (...) local++;" e o substituiu por uma única
-instrução de soma direta (local += 5000000). Isso só é possível porque
-`local` é uma variável comum (não `volatile`) sem nenhum efeito colateral
-observável durante o laço -- diferente de `saldo`, que é `volatile`
-justamente para IMPEDIR esse tipo de otimização e preservar o problema de
-concorrência que o exercício quer demonstrar. Ou seja, o tempo ~0,000 s da
-versão (c) reflete tanto (i) a eliminação de 20 milhões de lock/unlock por
-apenas 4, quanto (ii) o compilador ter provado que o laço de incremento
-trivial equivale a uma soma direta. Isso não invalida a lição do
-exercício -- pelo contrário: reforça que sincronizar por operação
-individual tem custo real e evitável, e mostra que trabalhar sobre dados
-privados da thread (em vez de uma variável global/volatile) também abre
-espaço para o compilador otimizar livremente, o que não seria possível se
-cada incremento tivesse que ser publicado imediatamente na variável
-compartilhada.
-
-Q6. Com base nos tempos medidos, enuncie uma "regra prática" sobre
-granularidade de sincronização: quando vale a pena proteger cada operação
-individual e quando vale a pena acumular localmente?
-
-Regra prática: quanto menor e mais frequente for a operação sobre o dado
-compartilhado, maior é a proporção do tempo total gasta em overhead de
-lock/unlock em vez de trabalho útil -- então vale a pena acumular
-localmente. Nos nossos números, proteger cada saldo++ individualmente
-(operação de custo praticamente zero) fez o programa ficar ~40x mais lento
-que a versão (com bug) sem proteção, só por causa do custo de disputar o
-mutex 20 milhões de vezes. Já a versão que acumula localmente e sincroniza
-uma única vez por thread reduz o número de lock/unlock de 20 milhões para
-apenas 4 (T), tornando o custo de sincronização irrelevante. A regra geral
-é: sempre que threads fazem MUITAS operações pequenas e independentes
-sobre um dado compartilhado, e cada thread pode calcular um resultado
-parcial sem precisar ver o valor atualizado das outras threads durante o
-processo, acumule localmente e sincronize (lock) apenas uma vez no final
-para consolidar o parcial. Só vale a pena travar a cada operação individual
-quando (i) a seção crítica já faz trabalho substancial (o overhead do lock
-vira uma fração pequena do custo total), ou (ii) as threads realmente
-precisam enxergar o valor atualizado do dado compartilhado em tempo real
-durante o processamento (não é o caso de somar depósitos independentes).
-
-Q7. No Exercício 1 nós já usávamos, sem dizer, a estratégia da versão (c).
-Identifique onde.
-
-No Exercício 1 (ex1_paralelo.c), cada thread conta os primos do seu
-intervalo e guarda o total em `a->parcial` -- um campo exclusivo da
-própria struct daquela thread, nunca escrito por nenhuma outra thread. Isso
-já É a estratégia de "acumular localmente": em vez de cada thread
-incrementar um contador global de primos a cada primo encontrado (o que
-exigiria lock/unlock em cada incremento, como na versão (a)/(b) do
-Exercício 2), cada thread acumula seu próprio resultado parcial sem
-nenhuma sincronização durante o laço. A "consolidação final" acontece no
-main, no laço de pthread_join, quando somamos `args[i].parcial` de cada
-thread em `total` -- só que, nesse caso específico, nem precisamos de
-mutex para essa soma final, porque o main faz essa soma sozinho, depois
-que TODAS as threads já terminaram (após o join): não há concorrência
-nenhuma nesse ponto, já que só existe uma linha de execução (o main)
-ativa ali. É o mesmo princípio da versão (c) -- acumular localmente e
-consolidar uma única vez -- levado ao extremo de nem precisar de mutex,
-porque a consolidação acontece totalmente fora da região onde há threads
-concorrentes.
+Q7. No Exercício 1, cada thread já acumula seu resultado em a->parcial
+(campo exclusivo da própria struct, sem nenhuma sincronização durante o
+laço) e o main soma tudo em `total` só depois do join de todas -- mesmo
+princípio da versão (c): acumular localmente e consolidar uma única vez.
+Aqui nem precisa de mutex na soma final, porque ela ocorre no main após
+todas as threads já terem terminado (sem concorrência nesse ponto).
