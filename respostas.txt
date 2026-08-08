@@ -1,6 +1,8 @@
 Atividade Prática - Programação com Threads em C (pthreads)
 Computação de Alto Desempenho - UNISINOS
 
+Integrantes: Leonardo Ian de Oliveira, Gustavo Scheffel
+
 Máquina usada nas medições:
   Processador: AMD EPYC 9V74 (ambiente de contêiner / GitHub Codespaces)
   Núcleos (nproc): 2 -- porém /proc/cpuinfo mostra que os 2 processadores
